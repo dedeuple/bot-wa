@@ -2,6 +2,9 @@
 
 Bot WhatsApp auto-reply + jawab otomatis berbasis [Baileys](https://github.com/WhiskeySockets/Baileys).
 Balasan bisa diubah lewat `replies.json` tanpa utak-atik kode.
+Kalau tidak ada kata kunci yang cocok, bot menjawab pakai AI (Gemini) dengan
+Bahasa Sunda santai dan mengingat alur obrolan, jadi bisa ngobrol nyambung
+seperti chat biasa — lihat `ai.js`.
 
 ## ⚠️ PERINGATAN — baca dulu
 
@@ -38,7 +41,11 @@ Saat pertama jalan, bot membuat file `qr.png` di folder ini.
 1. Jalankan bot (`npm start`).
 2. Buka WhatsApp di HP → **Perangkat Tertaut** → **Tautkan perangkat**.
 3. Scan gambar `qr.png` yang dibuat bot.
-4. Kalau sudah terhubung, bot siap membalas chat pribadi secara otomatis.
+4. Kalau HP cuma satu (tidak bisa scan QR), jalankan dengan kode pairing:
+   `PAIRING_NUMBER=628xxxxxxxxxx npm start`, lalu masukkan kode 8 digit
+   yang dicetak bot di WhatsApp → **Perangkat Tertaut** → **Tautkan perangkat**
+   → **Tautkan dengan nomor telepon**.
+5. Kalau sudah terhubung, bot siap membalas chat pribadi secara otomatis.
 
 Sesi login tersimpan di folder `auth/`. Kalau sesi habis (bot menulis
 "SESI HABIS"), hapus folder `auth/` lalu jalankan lagi dan scan QR baru.

@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const pino = require('pino');
 const QRCode = require('qrcode');
+const { askAI } = require('./ai');
 const { HttpsProxyAgent } = require('https-proxy-agent');
 const {
   default: makeWASocket,
@@ -59,6 +60,18 @@ function markReplied(jid) {
   }
 }
 
+// ---- Riwayat ngobrol per pengirim (di memori, supaya nyambung) ----
+const chatHistory = new Map(); // jid -> [{ role: 'orang'|'komo', text }]
+function getHistory(jid) {
+  if (!chatHistory.has(jid)) chatHistory.set(jid, []);
+  return chatHistory.get(jid);
+}
+function addToHistory(jid, role, text) {
+  const h = getHistory(jid);
+  h.push({ role, text: String(text).slice(0, 300) });
+  if (h.length > 10) h.splice(0, h.length - 10);
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -102,12 +115,14 @@ function findReply(text) {
 }
 
 // ---- Cek apakah chat ini boleh dibalas ----
-// Hanya chat pribadi (JID berakhiran @s.whatsapp.net).
+// Chat pribadi: JID berakhiran @s.whatsapp.net ATAU @lid.
+// @lid (Linked Identity) adalah alamat baru WhatsApp — chat pribadi
+// dari nomor-nomor baru sering datang sebagai @lid, bukan @s.whatsapp.net.
 // Abaikan: grup (@g.us), broadcast/status (@broadcast, @status),
 // newsletter (@newsletter), dan pesan dari diri sendiri.
 function isPrivateChat(msg) {
   const jid = msg.key?.remoteJid || '';
-  if (!jid.endsWith('@s.whatsapp.net')) return false;
+  if (!jid.endsWith('@s.whatsapp.net') && !jid.endsWith('@lid')) return false;
   if (msg.key?.fromMe) return false;
   return true;
 }
@@ -151,6 +166,28 @@ async function start() {
 
   sock.ev.on('creds.update', saveCreds);
 
+  // Kode pairing untuk HP cuma satu (tanpa scan QR):
+  // jalankan dengan PAIRING_NUMBER=628xxxxxxxxxx, bot mencetak kode 8 digit
+  // yang dimasukkan di WhatsApp > Perangkat Tertaut > "Tautkan dengan nomor telepon".
+  const pairingNumber = (process.env.PAIRING_NUMBER || '').replace(/\D/g, '');
+  if (pairingNumber && !state.creds.registered) {
+    // Minta kode berulang (tiap 10 detik, maks 6x) karena koneksi
+    // kadang belum siap saat percobaan pertama. Berhenti saat kode didapat.
+    let pairingDone = false;
+    const tryPairing = async (attempt) => {
+      if (pairingDone || state.creds.registered) return;
+      try {
+        const code = await sock.requestPairingCode(pairingNumber);
+        pairingDone = true;
+        console.log(`[bot-wa] KODE PAIRING untuk ${pairingNumber}: ${code} — masukkan di WhatsApp > Perangkat Tertaut > Tautkan dengan nomor telepon`);
+      } catch (err) {
+        console.error(`[bot-wa] Gagal minta kode pairing (percobaan ${attempt}):`, err.message);
+        if (attempt < 6) setTimeout(() => tryPairing(attempt + 1), 10000);
+      }
+    };
+    setTimeout(() => tryPairing(1), 8000);
+  }
+
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
 
@@ -189,24 +226,42 @@ async function start() {
 
     for (const msg of messages) {
       try {
-        if (!isPrivateChat(msg)) continue;
-
         const jid = msg.key.remoteJid;
-        const text = getText(msg);
-        if (!text.trim()) continue;
-
-        if (!canReply(jid)) {
-          // Cooldown atau batas harian tercapai: lewati diam-diam.
+        // Log debug: siapa pengirim + jenis chat (tanpa isi pesan, demi privasi).
+        console.log(`[bot-wa] Pesan masuk dari ${jid} (fromMe=${!!msg.key?.fromMe})`);
+        if (!isPrivateChat(msg)) {
+          console.log('[bot-wa] Dilewati: bukan chat pribadi atau pesan sendiri.');
           continue;
         }
 
-        const reply = findReply(text);
+        const text = getText(msg);
+        if (!text.trim()) {
+          console.log('[bot-wa] Dilewati: pesan tanpa teks (misal stiker).');
+          continue;
+        }
+
+        if (!canReply(jid)) {
+          // Cooldown atau batas harian tercapai: lewati diam-diam.
+          console.log('[bot-wa] Dilewati: cooldown 60 detik atau batas harian tercapai.');
+          continue;
+        }
+
+        // Jawaban FAQ dulu kalau ada yang cocok; kalau tidak, jawab pakai AI
+        // supaya obrolan nyambung seperti ngobrol biasa.
+        let reply = findReply(text);
+        const history = getHistory(jid);
+        addToHistory(jid, 'orang', text);
+        if (reply === DEFAULT_REPLY) {
+          const aiReply = await askAI(history, text);
+          if (aiReply) reply = aiReply;
+        }
 
         // Seolah mengetik dulu seperti manusia, lalu balas.
         await sock.sendPresenceUpdate('composing', jid);
         await sleep(randomDelay(TYPING_MIN_MS, TYPING_MAX_MS));
         await sock.sendMessage(jid, { text: reply });
         await sock.sendPresenceUpdate('paused', jid);
+        addToHistory(jid, 'komo', reply);
         markReplied(jid);
         console.log(`[bot-wa] Membalas ${jid}: ${reply.slice(0, 60)}`);
       } catch (err) {
